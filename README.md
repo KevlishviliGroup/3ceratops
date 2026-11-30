@@ -22,8 +22,11 @@ The Python import package is `trex_geo`.
 - Predicts metal-ligand distances and ligand-metal-ligand angles with the
   bundled ligand field graph neural network (LF-GNN) ensemble, or uses explicit or idealized internal coordinates.
 - Reconstructs coordination environments by Gram-matrix distance geometry.
-- Embeds complete ligand structures with constrained RDKit conformer generation.
-- Samples multiple random seeds before energy-based conformer selection.
+- Embeds complete ligand structures with constrained RDKit distance geometry,
+  keeping each ligand's SMILES Lewis structure (native route, with the MetalloGen
+  route as fallback).
+- Samples multiple random seeds, reads every candidate back to T-REX, and ranks
+  candidates by how closely they match the input, then by energy.
 - Optimizes structures with constrained GFN-FF followed by optional GFN2-xTB
   refinement, or with a tiered UMA workflow.
 - Handles molecular charge, spin, chelating ligands, and haptic coordination.
@@ -137,8 +140,9 @@ printf '%s\n' \
 ```
 
 The xTB workflow performs constrained GFN-FF optimization for all successful
-seeds, retains the `--top_k` lowest-energy candidates, and refines those candidates
-with GFN2-xTB by default. Disable the final refinement with `--no-refine-gfn2`.
+seeds, retains the `--top-k` best candidates (closest T-REX match first, then
+lowest energy), and refines those candidates with GFN2-xTB by default. Disable
+the final refinement with `--no-refine-gfn2`.
 
 To bypass LF-GNN prediction and use idealized internal coordinates:
 
@@ -181,6 +185,8 @@ A quoted inline string is also accepted:
 The UMA pipeline screens all seeds with constrained `uma-s-1p1`, optionally
 refines the retained candidates with constrained `uma-m-1p1`, and can perform a
 final unconstrained medium-model relaxation with `--refine-unconstrained`.
+Candidates are checked against the input T-REX after screening and again after
+refinement, as in the xTB workflow.
 
 Run `3ceratops generate --help` for all generation options.
 
@@ -333,7 +339,10 @@ xTB or UMA relaxation.
 ## Supported geometry mappings
 
 `TrexFull.get_geo_type()` can return inferred lowercase codes or explicit
-geometry flags. The current mapping is:
+geometry flags. The explicit flag `G:TP` is read by coordination number:
+trigonal planar at CN 3, trigonal prismatic at CN 6 (canonical T-REX writes
+`G:TP` for trigonal prisms; a six-coordinate string without it is read as
+octahedral). The current mapping is:
 
 | Geometry | Inferred code | Explicit code | CN |
 |---|---:|---:|---:|
@@ -345,8 +354,8 @@ geometry flags. The current mapping is:
 | Pentagonal bipyramidal | `pntbp` | - | 7 |
 | Linear | `ln` | `L` | 2 |
 | Bent | `bnt` | - | 2 |
-| Trigonal planar | `trpl` | `TP` | 3 |
-| Trigonal prismatic | `TP` | `TP` | 6 |
+| Trigonal planar | `trpl` | `TP` (with CN 3) | 3 |
+| Trigonal prismatic | - | `TP` (with CN 6) | 6 |
 | Trigonal pyramidal | - | `TPY` | 3 |
 | T-shaped | `tsh` | - | 3 |
 | See-saw | `ssw` | - | 4 |
@@ -568,7 +577,7 @@ To inspect the canonical topology space first:
 3ceratops assemble examples/assemble.yaml --enumerate-only
 ```
 
-An example YAML file is provided in examplesJSON uses the same keys as YAML. 
+An example YAML file is provided in `examples/assemble.yaml`; JSON uses the same keys as YAML. 
 Each ligand supplies either `smiles` or an exact Ligand2SMILES `name`; 
 both are converted to canonical SMILES before index lookup. Constraint 
 atoms are 1-based canonical-SMILES atom indices, matching
@@ -593,6 +602,21 @@ for filesystem use. The short hash prevents collisions caused by sanitization
 or filename-length truncation. The complete canonical string is retained in
 `topology.trex`, the XYZ comment, and both manifests.
 
+## Benchmark
+
+On the 6,338 complexes of the LF-GNN test split (tmQMg; DFT reference
+geometries), with predicted internals, the default `auto` embedding, 5 seeds and
+the top 3 refined (code tag `gen_benchmark-2026-11`):
+
+| Optimizer | Built | Valid (level ≥ 3) | Identical | Valid after unconstrained relaxation | M-L error vs DFT | L-M-L angle error vs DFT |
+|---|---:|---:|---:|---:|---:|---:|
+| GFN2-xTB | 99.1 % | 96.5 % | 89.0 % | 90.5 % | 0.010 Å | 1.6° |
+| UMA-small (`uma-s-1p1` only) | 99.1 % | 97.2 % | 89.5 % | 95.6 % | 0.009 Å | 1.5° |
+
+Errors are medians over valid structures. For comparison, the DFT reference
+structures themselves stay valid after unconstrained reoptimization in 92.7 %
+(GFN2-xTB) and 98.5 % (UMA-small) of cases.
+
 ## Limitations
 
 - The package is research software and is not guaranteed to produce a
@@ -601,6 +625,8 @@ or filename-length truncation. The complete canonical string is retained in
   in its training domain; out-of-domain predictions require additional care.
 - Check `diagnostics['trex_valid']`: when no candidate reads back as the input,
   the closest one is returned.
+- The MetalloGen embedding route cannot build pentagonal-bipyramidal complexes;
+  `auto` builds them with the native route.
 - xTB and UMA energies are useful for screening but do not replace
   higher-level electronic-structure calculations.
 - Generated structures should be inspected and optimized at the intended DFT
