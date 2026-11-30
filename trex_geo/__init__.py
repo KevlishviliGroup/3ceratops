@@ -17,7 +17,7 @@ Example usage:
     trex_to_xyz_file(trex_str, "output.xyz")
 """
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 from .trex_to_xyz import (
     trex_to_xyz,
